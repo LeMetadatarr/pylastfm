@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -43,7 +44,7 @@ from harvestkit.engine import Source, _HttpMixin, register, run_cli
 
 LOG = logging.getLogger("metadatarr.scrapers")
 
-BASE = "http://ws.audioscrobbler.com/2.0/"
+BASE = "https://ws.audioscrobbler.com/2.0/"
 PAGE_SIZE = 50  # max per Last.fm tag.getTopArtists page
 MAX_PAGES_PER_TAG = 20  # 20 x 50 = 1000 top artists per tag
 
@@ -104,7 +105,7 @@ class LastfmArtistsSource(_HttpMixin, Source):
 
     def __init__(self, *, delay: Optional[float] = None) -> None:
         super().__init__(delay=delay)
-        self._api_key = os.environ.get("LASTFM_API_KEY", "")
+        self._api_key = os.environ.get("LASTFM_API_KEY", "").strip()
         self._seen_names: set = set()
 
     def initial_cursor(self) -> Dict[str, int]:
@@ -126,7 +127,9 @@ class LastfmArtistsSource(_HttpMixin, Source):
             r.raise_for_status()
             return r.json()
         except Exception as exc:
-            LOG.warning("[%s] %s error: %s", self.name, method, exc)
+            # the error quotes the request URL, which holds the key, percent-encoded
+            text = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
+            LOG.warning("[%s] %s error: %s", self.name, method, text)
             return None
 
     def _parse_artist_info(self, info: Dict[str, Any]) -> Dict[str, Any]:
@@ -222,7 +225,7 @@ class LastfmArtistsSource(_HttpMixin, Source):
         out_dir = output_dir or default_output_dir()
         dataset_path = out_dir / f"{self.dataset_name or self.name}.jsonl"
         if dataset_path.exists():
-            with dataset_path.open(encoding="utf-8") as fh:
+            with dataset_path.open(encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
