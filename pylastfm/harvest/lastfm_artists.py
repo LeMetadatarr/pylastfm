@@ -225,7 +225,7 @@ class LastfmArtistsSource(_HttpMixin, Source):
         out_dir = output_dir or default_output_dir()
         dataset_path = out_dir / f"{self.dataset_name or self.name}.jsonl"
         if dataset_path.exists():
-            with dataset_path.open(encoding="utf-8") as fh:
+            with dataset_path.open(encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
