@@ -43,7 +43,7 @@ from harvestkit.engine import Source, _HttpMixin, register, run_cli
 
 LOG = logging.getLogger("metadatarr.scrapers")
 
-BASE = "http://ws.audioscrobbler.com/2.0/"
+BASE = "https://ws.audioscrobbler.com/2.0/"
 PAGE_SIZE = 50  # max per Last.fm tag.getTopArtists page
 MAX_PAGES_PER_TAG = 20  # 20 x 50 = 1000 top artists per tag
 
@@ -126,7 +126,10 @@ class LastfmArtistsSource(_HttpMixin, Source):
             r.raise_for_status()
             return r.json()
         except Exception as exc:
-            LOG.warning("[%s] %s error: %s", self.name, method, exc)
+            text = str(exc)
+            if self._api_key:  # the error quotes the request URL, which holds it
+                text = text.replace(self._api_key, "***")
+            LOG.warning("[%s] %s error: %s", self.name, method, text)
             return None
 
     def _parse_artist_info(self, info: Dict[str, Any]) -> Dict[str, Any]:
