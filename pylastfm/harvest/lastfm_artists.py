@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -104,7 +105,7 @@ class LastfmArtistsSource(_HttpMixin, Source):
 
     def __init__(self, *, delay: Optional[float] = None) -> None:
         super().__init__(delay=delay)
-        self._api_key = os.environ.get("LASTFM_API_KEY", "")
+        self._api_key = os.environ.get("LASTFM_API_KEY", "").strip()
         self._seen_names: set = set()
 
     def initial_cursor(self) -> Dict[str, int]:
@@ -126,9 +127,8 @@ class LastfmArtistsSource(_HttpMixin, Source):
             r.raise_for_status()
             return r.json()
         except Exception as exc:
-            text = str(exc)
-            if self._api_key:  # the error quotes the request URL, which holds it
-                text = text.replace(self._api_key, "***")
+            # the error quotes the request URL, which holds the key, percent-encoded
+            text = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
             LOG.warning("[%s] %s error: %s", self.name, method, text)
             return None
 
