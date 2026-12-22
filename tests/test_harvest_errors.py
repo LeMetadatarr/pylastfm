@@ -1,0 +1,102 @@
+"""Failed and error answers, a missing key and a cut dataset, with no network."""
+import io
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+import requests
+
+from pylastfm.harvest import lastfm_artists as lf
+
+OK = (200, {"topartists": {"artist": [{"name": "Björk"}], "@attr": {"totalPages": 1}}})
+INFO = (200, {"artist": {"name": "Björk", "mbid": "m1", "stats": {"playcount": "7"}}})
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setenv("LASTFM_API_KEY", "dummy")
+    monkeypatch.setattr(lf, "TAGS", ["rock", "pop"])
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+
+
+def answer(monkeypatch, tags=(OK,), info=(INFO,)):
+    """Serve the two methods; the last reply of a list repeats."""
+    queues = {"tag.gettopartists": list(tags), "artist.getinfo": list(info)}
+    asked = []
+
+    def send(self, request, **kwargs):
+        query = parse_qs(urlsplit(request.url).query)
+        asked.append(query)
+        queue = queues[query["method"][0]]
+        status, body = queue.pop(0) if len(queue) > 1 else queue[0]
+        response = requests.Response()
+        response.status_code, response.url = status, request.url
+        response.raw = io.BytesIO(json.dumps(body).encode())
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return asked
+
+
+def run(path):
+    return lf.LastfmArtistsSource(delay=0).run(path)
+
+
+def rows(path):
+    text = (path / "lastfm_artists.jsonl").read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+@pytest.mark.parametrize("reply", [
+    (403, {"error": 10, "message": "Invalid API key"}), (429, {}),
+    (200, {"error": 10}), (200, {"error": 29}), (503, {}),
+])
+def test_a_failed_tag_page_stops_the_run_and_is_asked_again(monkeypatch, tmp_path, reply):
+    answer(monkeypatch, tags=[reply])
+    with pytest.raises(lf.LastfmError):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+    asked = answer(monkeypatch)
+    assert run(tmp_path) == 1
+    assert (asked[0]["tag"], asked[0]["page"]) == (["rock"], ["1"])
+
+
+def test_a_temporary_failure_is_repeated(monkeypatch, tmp_path):
+    answer(monkeypatch, tags=[(503, {}), (200, {"error": 16}), OK])
+    assert run(tmp_path) == 1
+
+
+def test_no_key_saves_no_checkpoint(monkeypatch, tmp_path):
+    monkeypatch.delenv("LASTFM_API_KEY")
+    with pytest.raises(lf.LastfmError, match="LASTFM_API_KEY"):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setenv("LASTFM_API_KEY", "dummy")
+    answer(monkeypatch)
+    assert run(tmp_path) == 1
+
+
+@pytest.mark.parametrize("code", [6, 8])
+def test_an_error_answer_of_getinfo_gives_the_row_of_the_list(monkeypatch, tmp_path, code):
+    answer(monkeypatch, info=[(200, {"error": code, "message": "no"})])
+    assert run(tmp_path) == 1
+    assert rows(tmp_path)[0]["name"] == "Björk"
+
+
+@pytest.mark.parametrize("reply", [(429, {}), (200, {"error": 26})])
+def test_a_refused_getinfo_saves_no_row(monkeypatch, tmp_path, reply):
+    answer(monkeypatch, info=[reply])
+    with pytest.raises(lf.LastfmError):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("cut", [1, 12])
+def test_a_cut_last_line_resumes_and_is_fetched_again(monkeypatch, tmp_path, cut):
+    whole = '{"mbid": "a", "name": "Abba"}\n'.encode()
+    line = '{"name": "Björk"}'.encode()
+    line = line[:line.index("ö".encode()) + 1] if cut == 1 else line[:cut]
+    (tmp_path / "lastfm_artists.jsonl").write_bytes(whole + line)
+    answer(monkeypatch)
+    assert run(tmp_path) == 2
+    assert [r["name"] for r in rows(tmp_path)] == ["Abba", "Björk"]

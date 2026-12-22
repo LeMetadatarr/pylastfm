@@ -18,10 +18,10 @@ of mbid. :meth:`run` is overridden to reproduce that exact scan into
 is kept in addition as a (harmless, redundant) cross-check consistent with
 other artist scrapers in this codebase (e.g. ``musicbrainz_artists``).
 
-Deviation from the original: a transient API failure (429 / network error)
-now advances to the next page rather than being retried in the same
-in-process loop iteration — the engine checkpoints every page including
-failures, so forward progress on restart is at least as good as before.
+A failed request is repeated. A tag page that stays failed stops the run, so
+the checkpoint keeps it and the next run asks again. A refused key or a
+lasting rate limit stops the run anywhere. Another failure of
+``artist.getInfo`` gives the row of the tag list.
 
 Environment:
     LASTFM_API_KEY  - required, from https://www.last.fm/api/account/create
@@ -37,6 +37,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from harvestkit.checkpoint import default_output_dir
@@ -47,6 +48,11 @@ LOG = logging.getLogger("metadatarr.scrapers")
 BASE = "https://ws.audioscrobbler.com/2.0/"
 PAGE_SIZE = 50  # max per Last.fm tag.getTopArtists page
 MAX_PAGES_PER_TAG = 20  # 20 x 50 = 1000 top artists per tag
+ATTEMPTS = 3
+# https://www.last.fm/api/errorcodes
+BAD_KEY_ERRORS = {4, 10, 26}
+RATE_LIMIT_ERROR = 29
+TEMPORARY_ERRORS = {8, 11, 16}
 
 # ~200 tags covering all major music genres + moods + eras
 TAGS = [
@@ -94,6 +100,31 @@ def _int(val: Any) -> Optional[int]:
         return None
 
 
+def _end_last_line(path: Path) -> None:
+    """Drop a last line that a stopped run cut, so that its record is fetched
+    again; end a whole one."""
+    with path.open("rb+") as fh:
+        data = fh.read()
+        tail = data[data.rfind(b"\n") + 1:]
+        if not tail:
+            return
+        try:
+            json.loads(tail)
+        except ValueError:  # covers a cut UTF-8 letter
+            fh.truncate(len(data) - len(tail))
+        else:
+            fh.write(b"\n")
+
+
+class LastfmError(RuntimeError):
+    """A request without a usable answer. ``fatal`` means that no other
+    request can succeed either: a refused key or a rate limit."""
+
+    def __init__(self, message: str, fatal: bool = False) -> None:
+        super().__init__(message)
+        self.fatal = fatal
+
+
 @register
 class LastfmArtistsSource(_HttpMixin, Source):
     name = "lastfm_artists"
@@ -111,26 +142,37 @@ class LastfmArtistsSource(_HttpMixin, Source):
     def initial_cursor(self) -> Dict[str, int]:
         return {"tag_idx": 0, "tag_page": 1}
 
-    def _api(self, method: str, **params: Any) -> Optional[Dict[str, Any]]:
-        self.throttle.wait()
-        try:
-            r = self.session().get(
-                self.base,
-                params={"method": method, "api_key": self._api_key,
-                        "format": "json", **params},
-                timeout=20,
-            )
-            if r.status_code == 429:
-                LOG.warning("[%s] 429 rate-limit — sleeping 30s", self.name)
-                time.sleep(30)
-                return None
-            r.raise_for_status()
-            return r.json()
-        except Exception as exc:
-            # the error quotes the request URL, which holds the key, percent-encoded
-            text = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
-            LOG.warning("[%s] %s error: %s", self.name, method, text)
-            return None
+    def _api(self, method: str, **params: Any) -> Dict[str, Any]:
+        """The answer of *method*, or :class:`LastfmError`."""
+        for attempt in range(1, ATTEMPTS + 1):
+            self.throttle.wait()
+            code = status = None
+            try:
+                r = self.session().get(
+                    self.base,
+                    params={"method": method, "api_key": self._api_key,
+                            "format": "json", **params},
+                    timeout=20,
+                )
+                status = r.status_code
+                data = r.json() if status == 200 or r.content.startswith(b"{") else {}
+                code = data.get("error")
+                if status == 200 and code is None:
+                    return data
+                failure = f"error {code}: {data.get('message')}" if code else f"HTTP {status}"
+            except Exception as exc:
+                # the error quotes the request URL, which holds the key
+                failure = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
+            LOG.warning("[%s] %s: %s (attempt %d/%d)",
+                        self.name, method, failure, attempt, ATTEMPTS)
+            limited = status == 429 or code == RATE_LIMIT_ERROR
+            bad_key = status in (401, 403) or code in BAD_KEY_ERRORS
+            temporary = (limited or code in TEMPORARY_ERRORS or status is None
+                         or (code is None and (status == 200 or status >= 500)))
+            if bad_key or not temporary or attempt == ATTEMPTS:
+                break
+            time.sleep(30 if limited else attempt)
+        raise LastfmError(f"{method}: {failure}", fatal=bad_key or limited)
 
     def _parse_artist_info(self, info: Dict[str, Any]) -> Dict[str, Any]:
         artist = info.get("artist") or {}
@@ -158,18 +200,9 @@ class LastfmArtistsSource(_HttpMixin, Source):
             "entity_type": "musician",
         }
 
-    def _advance(self, tag_idx: int, tag_page: int) -> Optional[Dict[str, int]]:
-        """Cursor for "move past this (tag, page)" — next page, or next tag."""
-        next_page = tag_page + 1
-        if next_page <= MAX_PAGES_PER_TAG:
-            return {"tag_idx": tag_idx, "tag_page": next_page}
-        next_tag = tag_idx + 1
-        return {"tag_idx": next_tag, "tag_page": 1} if next_tag < len(TAGS) else None
-
     def fetch(self, cursor: Dict[str, int]):
         if not self._api_key:
-            LOG.error("[%s] set LASTFM_API_KEY environment variable", self.name)
-            return [], None
+            raise LastfmError("set the LASTFM_API_KEY environment variable", fatal=True)
 
         tag_idx = int(cursor.get("tag_idx", 0))
         tag_page = int(cursor.get("tag_page", 1))
@@ -178,9 +211,6 @@ class LastfmArtistsSource(_HttpMixin, Source):
         tag = TAGS[tag_idx]
 
         data = self._api("tag.gettopartists", tag=tag, limit=PAGE_SIZE, page=tag_page)
-        if data is None:
-            return [], self._advance(tag_idx, tag_page)
-
         top = data.get("topartists") or {}
         artists: List[Dict[str, Any]] = top.get("artist") or []
         attrs = top.get("@attr") or {}
@@ -196,7 +226,12 @@ class LastfmArtistsSource(_HttpMixin, Source):
                 continue
             self._seen_names.add(name.lower())
 
-            info_data = self._api("artist.getinfo", artist=name, autocorrect=1)
+            try:
+                info_data = self._api("artist.getinfo", artist=name, autocorrect=1)
+            except LastfmError as exc:
+                if exc.fatal:
+                    raise
+                info_data = None
             if info_data:
                 parsed = self._parse_artist_info(info_data)
             else:
@@ -224,8 +259,10 @@ class LastfmArtistsSource(_HttpMixin, Source):
     def run(self, output_dir=None, *, limit: int = 0) -> int:
         out_dir = output_dir or default_output_dir()
         dataset_path = out_dir / f"{self.dataset_name or self.name}.jsonl"
+        self._seen_names = set()
         if dataset_path.exists():
-            with dataset_path.open(encoding="utf-8", errors="replace") as fh:
+            _end_last_line(dataset_path)
+            with dataset_path.open(encoding="utf-8") as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
