@@ -70,7 +70,7 @@ The checkpoint `lastfm_artists_checkpoint.json` holds the tag and the page. Run 
 
 A run stops with an error when the data file holds less than the checkpoint records. `--accept-gap` goes on with the gap.
 
-After a complete harvest, a run fetches nothing and names the file to delete.
+After a complete harvest, a run without `--refresh` fetches nothing and names the file to delete.
 
 ## Errors
 

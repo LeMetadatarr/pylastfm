@@ -66,11 +66,13 @@ def test_a_temporary_failure_is_repeated(monkeypatch, tmp_path):
     assert run(tmp_path) == 1
 
 
-def test_no_key_saves_no_checkpoint(monkeypatch, tmp_path):
+def test_no_key_saves_no_row(monkeypatch, tmp_path):
     monkeypatch.delenv("LASTFM_API_KEY")
     with pytest.raises(lf.LastfmError, match="LASTFM_API_KEY"):
         run(tmp_path)
     assert not (tmp_path / "lastfm_artists.jsonl").exists()
+    manifest = json.loads((tmp_path / "lastfm_artists_manifest.json").read_text())
+    assert manifest["state"] == "partial"
     monkeypatch.setenv("LASTFM_API_KEY", "dummy")
     answer(monkeypatch)
     assert run(tmp_path) == 1
