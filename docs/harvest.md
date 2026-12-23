@@ -54,7 +54,7 @@ pylastfm-harvest lastfm_artists --output data --limit 20
 
 ## What it reads
 
-The harvester has a list of 155 tags: genres, moods and decades. For each tag it reads up to 20 pages of 50 top artists. For each artist that the file does not hold, it sends one more request for the details.
+The harvester has a list of 155 tags: genres, moods and decades. It uses the methods `tag.getTopArtists` and `artist.getInfo`. For each tag it reads up to 20 pages of 50 top artists. For each artist that the file does not hold, it sends one more request for the details.
 
 The file holds one row for each name, without regard to case, and one row for each MusicBrainz ID.
 
@@ -90,7 +90,7 @@ A temporary failure of a request is repeated, up to 3 attempts, with 30 seconds 
 
 ## Publish to Hugging Face
 
-The `hf` extra installs the publisher of harvestkit. `--dry-run` builds the dataset and uploads nothing.
+The `hf` extra installs the packages that the publisher of harvestkit needs. `--dry-run` builds the dataset and uploads nothing.
 
 ```bash
 uv pip install --prerelease=allow ".[hf]"

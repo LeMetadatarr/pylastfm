@@ -1,9 +1,8 @@
 """Last.fm artist catalog crawler.
 
-Iterates ~200 music tags via ``tag.getTopArtists``, enriching each artist via
-``artist.getInfo``. Requires the ``LASTFM_API_KEY`` environment variable — if
-unset, the crawl does nothing (matching the original's early-exit-with-error
-rather than raising).
+Iterates the music tags of :data:`TAGS` via ``tag.getTopArtists``, enriching
+each artist via ``artist.getInfo``. Requires the ``LASTFM_API_KEY`` environment
+variable: without it the crawl raises :class:`LastfmError`.
 
 Pagination is a nested walk (tag × page) capped by Last.fm's own
 ``totalPages`` attribute or ``MAX_PAGES_PER_TAG``, whichever is smaller — not
@@ -56,7 +55,8 @@ BAD_KEY_ERRORS = {4, 10, 26}
 RATE_LIMIT_ERROR = 29
 TEMPORARY_ERRORS = {8, 11, 16}
 
-# ~200 tags covering all major music genres + moods + eras
+# Genres, moods and eras. A checkpoint holds an index into this list, so no entry
+# moves or goes; a tag that stands twice is walked at its first place only.
 TAGS = [
     # Main genres
     "rock", "pop", "jazz", "classical", "electronic", "hip-hop", "r&b",
@@ -139,7 +139,7 @@ class LastfmError(RuntimeError):
 class LastfmArtistsSource(_HttpMixin, Source):
     name = "lastfm_artists"
     id_field = "mbid"
-    default_delay = 0.25  # Last.fm allows 5 req/s
+    default_delay = 0.25  # at most 4 requests per second
 
     base = BASE
     accept = "application/json"
@@ -229,6 +229,11 @@ class LastfmArtistsSource(_HttpMixin, Source):
         refused: List[str] = []
         while True:
             tag = TAGS[tag_idx]
+            if tag in TAGS[:tag_idx]:
+                if tag_idx + 1 >= len(TAGS):
+                    return [], self._next_tag(tag_idx, skipped + refused)
+                tag_idx, tag_page = tag_idx + 1, 1
+                continue
             try:
                 data = self._api("tag.gettopartists", tag=tag, limit=PAGE_SIZE, page=tag_page)
                 break
