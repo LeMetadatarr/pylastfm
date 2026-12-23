@@ -60,3 +60,13 @@ def test_the_line_of_another_request_does_not_change(server, source, caplog):
     server.body = b"{}"
     requests.get(f"http://127.0.0.1:{server.server_port}/x?api_key=mine")
     assert '"GET /x?api_key=mine HTTP/1.1" 200' in caplog.text
+
+
+@pytest.mark.parametrize("name", ["urllib3.connectionpool", "urllib3.util.retry"])
+def test_a_log_call_with_wrong_arguments_does_not_raise(name, monkeypatch, caplog):
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    logger = logging.getLogger(name)
+    monkeypatch.setattr(logger, "handlers", [logging.StreamHandler()])
+    monkeypatch.setattr(logger, "propagate", False)
+    with caplog.at_level(logging.DEBUG, name):
+        logger.debug("%d and %d", "one")
