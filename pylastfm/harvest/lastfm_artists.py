@@ -123,6 +123,24 @@ def _as_list(value: Any) -> List[Any]:
     return [value] if isinstance(value, dict) else value or []
 
 
+def _mask(text: str) -> str:
+    return re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", text)
+
+
+class _HideKey(logging.Filter):
+    """Masks the key in the lines of urllib3 about a Last.fm request, and no other line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "/2.0/?method=" in message:
+            record.msg, record.args = _mask(message), None
+        return True
+
+
+for _name in ("urllib3.connectionpool", "urllib3.util.retry"):
+    logging.getLogger(_name).addFilter(_HideKey())
+
+
 class LastfmError(RuntimeError):
     """A request without a usable answer. ``fatal`` means that no other
     request can succeed either: a refused key or a rate limit. ``permanent``
@@ -172,7 +190,7 @@ class LastfmArtistsSource(_HttpMixin, Source):
                 failure = f"error {code}: {data.get('message')}" if code else f"HTTP {status}"
             except Exception as exc:
                 # the error quotes the request URL, which holds the key
-                failure = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
+                failure = _mask(str(exc))
             LOG.warning("[%s] %s: %s (attempt %d/%d)",
                         self.name, method, failure, attempt, ATTEMPTS)
             limited = status == 429 or code == RATE_LIMIT_ERROR
