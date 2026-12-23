@@ -201,3 +201,18 @@ def test_an_empty_page_before_the_last_names_its_tag(monkeypatch, tmp_path, capl
     answer(monkeypatch, tags=[top("Björk", pages=3), top(pages=3), top()])
     assert run(tmp_path) == 1
     assert "skipped tags: rock (page 2)" in caplog.text
+
+
+def test_a_repeated_tag_is_asked_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(lf, "TAGS", ["rock", "pop", "rock", "jazz", "pop"])
+    asked = answer(monkeypatch)
+    run(tmp_path)
+    assert [q["tag"][0] for q in asked if "tag" in q] == ["rock", "pop", "jazz"]
+
+
+def test_an_old_checkpoint_on_a_repeated_tag_continues_at_the_next_tag(monkeypatch):
+    monkeypatch.setattr(lf, "TAGS", ["rock", "pop", "rock", "jazz"])
+    asked = answer(monkeypatch)
+    source = lf.LastfmArtistsSource(delay=0)
+    assert source.fetch({"tag_idx": 2, "tag_page": 3})[1] is None
+    assert [(q["tag"], q["page"]) for q in asked if "tag" in q] == [(["jazz"], ["1"])]
