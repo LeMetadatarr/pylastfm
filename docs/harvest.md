@@ -68,7 +68,7 @@ The harvester has a timeout of 20 seconds for each request. It honours the `HTTP
 
 The checkpoint `lastfm_artists_checkpoint.json` holds the tag and the page. Run the same command to continue. When a run stopped while it wrote a row, the next run removes the cut line and fetches that artist again.
 
-With harvestkit 0.1.4a1 or later, a run stops with an error when the data file holds less than the checkpoint records. `--accept-gap` goes on with the gap.
+A run stops with an error when the data file holds less than the checkpoint records. `--accept-gap` goes on with the gap.
 
 After a complete harvest, a run fetches nothing and names the file to delete.
 

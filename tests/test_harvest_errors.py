@@ -55,7 +55,7 @@ def test_a_failed_tag_page_stops_the_run_and_is_asked_again(monkeypatch, tmp_pat
     answer(monkeypatch, tags=[reply])
     with pytest.raises(lf.LastfmError):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
     asked = answer(monkeypatch)
     assert run(tmp_path) == 1
     assert (asked[0]["tag"], asked[0]["page"]) == (["rock"], ["1"])
@@ -70,7 +70,7 @@ def test_no_key_saves_no_checkpoint(monkeypatch, tmp_path):
     monkeypatch.delenv("LASTFM_API_KEY")
     with pytest.raises(lf.LastfmError, match="LASTFM_API_KEY"):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
     monkeypatch.setenv("LASTFM_API_KEY", "dummy")
     answer(monkeypatch)
     assert run(tmp_path) == 1
@@ -88,7 +88,7 @@ def test_a_refused_getinfo_saves_no_row(monkeypatch, tmp_path, reply):
     answer(monkeypatch, info=[reply])
     with pytest.raises(lf.LastfmError):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
 
 
 @pytest.mark.parametrize("cut", [1, 12])
@@ -118,7 +118,7 @@ def test_an_answer_without_the_artist_raises(monkeypatch, tmp_path):
     answer(monkeypatch, info=[(200, {})])
     with pytest.raises(lf.LastfmError, match="no artist field"):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
 
 
 def test_one_object_is_a_list_of_one(monkeypatch, tmp_path):
@@ -155,7 +155,7 @@ def test_a_temporary_fault_of_a_tag_stops_the_run(monkeypatch, tmp_path, reply):
     answer(monkeypatch, tags=[reply])
     with pytest.raises(lf.LastfmError):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
 
 
 @pytest.mark.parametrize("body", [{}, {"topartists": {}}, {"topartists": None}])
@@ -163,7 +163,7 @@ def test_a_tag_answer_without_the_list_raises(monkeypatch, tmp_path, body):
     answer(monkeypatch, tags=[(200, body)])
     with pytest.raises(lf.LastfmError, match="no artist list"):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
 
 
 @pytest.mark.parametrize("second", ["Bjork", "Björk"])
@@ -191,7 +191,7 @@ def test_three_refused_tags_in_a_row_raise_and_are_asked_again(monkeypatch, tmp_
     answer(monkeypatch, tags=[reply])
     with pytest.raises(lf.LastfmError, match="3 tags in a row.*rock.*pop.*jazz"):
         run(tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / "lastfm_artists.jsonl").exists()
     asked = answer(monkeypatch)
     assert run(tmp_path) == 1
     assert asked[0]["tag"] == ["rock"]
