@@ -25,7 +25,7 @@ source .venv/bin/activate
 uv pip install --prerelease=allow .
 ```
 
-Use harvestkit 0.1.3a1 or later. `pyproject.toml` also accepts older versions, and with those a second run of a completed harvest fails.
+Use harvestkit 0.1.3a1 or later.
 
 ## Quickstart
 

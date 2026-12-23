@@ -9,9 +9,11 @@ can't silently alter the output schema.
 """
 from __future__ import annotations
 
+import pytest
+
 from harvestkit.engine import all_sources
 
-from pylastfm.harvest.lastfm_artists import LastfmArtistsSource, TAGS
+from pylastfm.harvest.lastfm_artists import LastfmArtistsSource, LastfmError, TAGS
 
 
 def test_lastfm_artists_parse_artist_info_schema():
@@ -58,12 +60,11 @@ def test_lastfm_artists_fetch_dedups_by_name_and_advances_page():
     assert rows2 == []
 
 
-def test_lastfm_artists_fetch_no_api_key_returns_nothing():
+def test_lastfm_artists_fetch_no_api_key_fails():
     src = LastfmArtistsSource()
     src._api_key = ""
-    rows, cursor = src.fetch({"tag_idx": 0, "tag_page": 1})
-    assert rows == []
-    assert cursor is None
+    with pytest.raises(LastfmError):
+        src.fetch({"tag_idx": 0, "tag_page": 1})
 
 
 def test_lastfm_artists_tags_registry_size():

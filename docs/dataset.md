@@ -12,7 +12,8 @@ The harvester writes one JSON object for each artist to `lastfm_artists.jsonl`.
 | Field | Type | Meaning |
 | :--- | :--- | :--- |
 | `mbid` | string or null | MusicBrainz ID |
-| `name` | string or null | Artist name |
+| `name` | string | Artist name, as Last.fm returns it |
+| `requested_name` | string | Name in the tag list, before autocorrect |
 | `url` | string or null | Last.fm page of the artist |
 | `listeners` | integer or null | Number of listeners |
 | `playcount` | integer or null | Number of plays |

@@ -10,18 +10,19 @@ Pagination is a nested walk (tag × page) capped by Last.fm's own
 the engine's offset/short-page shape — so :meth:`fetch` is overridden
 directly. The cursor is ``{"tag_idx": i, "tag_page": p}``.
 
-Deduplication is by artist **name** (case-insensitively), not by the engine's
-``id_field`` (mbid), because many artists have no mbid: the original scanned
-already-written rows for ``name`` at startup and skipped repeats regardless
-of mbid. :meth:`run` is overridden to reproduce that exact scan into
-``self._seen_names`` before delegating to the engine loop; ``id_field="mbid"``
-is kept in addition as a (harmless, redundant) cross-check consistent with
-other artist scrapers in this codebase (e.g. ``musicbrainz_artists``).
+Deduplication is by the artist **name** that Last.fm returns
+(case-insensitively), because many artists have no mbid. ``autocorrect`` can
+rename an artist, so each row also keeps ``requested_name``, and a resume
+reads both and asks for neither again.
 
-Deviation from the original: a transient API failure (429 / network error)
-now advances to the next page rather than being retried in the same
-in-process loop iteration — the engine checkpoints every page including
-failures, so forward progress on restart is at least as good as before.
+A failed request is repeated. A tag that stays refused (an API error such as 6,
+or HTTP 500) is skipped and named at the end, and so is a tag with an empty
+page before its last one. Three refused tags in a row stop the run, and the
+checkpoint stays on the first of them. A temporary fault of a tag page,
+or an answer without its data, stops the run, so the checkpoint keeps the page
+and the next run asks again. A refused key or a lasting rate limit stops the
+run anywhere. Another failure of ``artist.getInfo`` gives the row of the tag
+list.
 
 Environment:
     LASTFM_API_KEY  - required, from https://www.last.fm/api/account/create
@@ -37,6 +38,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from harvestkit.checkpoint import default_output_dir
@@ -47,6 +49,12 @@ LOG = logging.getLogger("metadatarr.scrapers")
 BASE = "https://ws.audioscrobbler.com/2.0/"
 PAGE_SIZE = 50  # max per Last.fm tag.getTopArtists page
 MAX_PAGES_PER_TAG = 20  # 20 x 50 = 1000 top artists per tag
+MAX_REFUSED_TAGS = 3  # so many in a row mean that the API, not a tag, fails
+ATTEMPTS = 3
+# https://www.last.fm/api/errorcodes
+BAD_KEY_ERRORS = {4, 10, 26}
+RATE_LIMIT_ERROR = 29
+TEMPORARY_ERRORS = {8, 11, 16}
 
 # ~200 tags covering all major music genres + moods + eras
 TAGS = [
@@ -94,6 +102,39 @@ def _int(val: Any) -> Optional[int]:
         return None
 
 
+def _end_last_line(path: Path) -> None:
+    """Drop a last line that a stopped run cut, so that its record is fetched
+    again; end a whole one."""
+    with path.open("rb+") as fh:
+        data = fh.read()
+        tail = data[data.rfind(b"\n") + 1:]
+        if not tail:
+            return
+        try:
+            json.loads(tail)
+        except ValueError:  # covers a cut UTF-8 letter
+            fh.truncate(len(data) - len(tail))
+        else:
+            fh.write(b"\n")
+
+
+def _as_list(value: Any) -> List[Any]:
+    """Last.fm gives a single entry as an object, not as a list of one."""
+    return [value] if isinstance(value, dict) else value or []
+
+
+class LastfmError(RuntimeError):
+    """A request without a usable answer. ``fatal`` means that no other
+    request can succeed either: a refused key or a rate limit. ``permanent``
+    means that the same request will fail again."""
+
+    def __init__(self, message: str, fatal: bool = False,
+                 permanent: bool = False) -> None:
+        super().__init__(message)
+        self.fatal = fatal
+        self.permanent = permanent
+
+
 @register
 class LastfmArtistsSource(_HttpMixin, Source):
     name = "lastfm_artists"
@@ -111,26 +152,43 @@ class LastfmArtistsSource(_HttpMixin, Source):
     def initial_cursor(self) -> Dict[str, int]:
         return {"tag_idx": 0, "tag_page": 1}
 
-    def _api(self, method: str, **params: Any) -> Optional[Dict[str, Any]]:
-        self.throttle.wait()
-        try:
-            r = self.session().get(
-                self.base,
-                params={"method": method, "api_key": self._api_key,
-                        "format": "json", **params},
-                timeout=20,
-            )
-            if r.status_code == 429:
-                LOG.warning("[%s] 429 rate-limit — sleeping 30s", self.name)
-                time.sleep(30)
-                return None
-            r.raise_for_status()
-            return r.json()
-        except Exception as exc:
-            # the error quotes the request URL, which holds the key, percent-encoded
-            text = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
-            LOG.warning("[%s] %s error: %s", self.name, method, text)
-            return None
+    def _api(self, method: str, **params: Any) -> Dict[str, Any]:
+        """The answer of *method*, or :class:`LastfmError`."""
+        for attempt in range(1, ATTEMPTS + 1):
+            self.throttle.wait()
+            code = status = None
+            try:
+                r = self.session().get(
+                    self.base,
+                    params={"method": method, "api_key": self._api_key,
+                            "format": "json", **params},
+                    timeout=20,
+                )
+                status = r.status_code
+                data = r.json() if status == 200 or r.content.startswith(b"{") else {}
+                code = data.get("error")
+                if status == 200 and code is None:
+                    return data
+                failure = f"error {code}: {data.get('message')}" if code else f"HTTP {status}"
+            except Exception as exc:
+                # the error quotes the request URL, which holds the key
+                failure = re.sub(r"(api_key=)[^&\s'\"]*", r"\1***", str(exc))
+            LOG.warning("[%s] %s: %s (attempt %d/%d)",
+                        self.name, method, failure, attempt, ATTEMPTS)
+            limited = status == 429 or code == RATE_LIMIT_ERROR
+            bad_key = status in (401, 403) or code in BAD_KEY_ERRORS
+            temporary = (limited or code in TEMPORARY_ERRORS or status is None
+                         or (code is None and (status == 200 or status >= 500)))
+            if bad_key or not temporary or attempt == ATTEMPTS:
+                break
+            time.sleep(30 if limited else attempt)
+        if code is not None:
+            permanent = code not in TEMPORARY_ERRORS
+        else:
+            permanent = status == 500 or (status is not None
+                                          and 400 <= status < 500 and status != 408)
+        raise LastfmError(f"{method}: {failure}", fatal=bad_key or limited,
+                          permanent=permanent and not (bad_key or limited))
 
     def _parse_artist_info(self, info: Dict[str, Any]) -> Dict[str, Any]:
         artist = info.get("artist") or {}
@@ -139,8 +197,8 @@ class LastfmArtistsSource(_HttpMixin, Source):
         bio = artist.get("bio") or {}
         similar = artist.get("similar") or {}
 
-        tag_list = [t.get("name") for t in (tags.get("tag") or []) if t.get("name")]
-        similar_list = [s.get("name") for s in (similar.get("artist") or []) if s.get("name")]
+        tag_list = [t.get("name") for t in _as_list(tags.get("tag")) if t.get("name")]
+        similar_list = [s.get("name") for s in _as_list(similar.get("artist")) if s.get("name")]
 
         summary = bio.get("summary") or ""
         if "<a href" in summary:
@@ -158,48 +216,61 @@ class LastfmArtistsSource(_HttpMixin, Source):
             "entity_type": "musician",
         }
 
-    def _advance(self, tag_idx: int, tag_page: int) -> Optional[Dict[str, int]]:
-        """Cursor for "move past this (tag, page)" — next page, or next tag."""
-        next_page = tag_page + 1
-        if next_page <= MAX_PAGES_PER_TAG:
-            return {"tag_idx": tag_idx, "tag_page": next_page}
-        next_tag = tag_idx + 1
-        return {"tag_idx": next_tag, "tag_page": 1} if next_tag < len(TAGS) else None
-
     def fetch(self, cursor: Dict[str, int]):
         if not self._api_key:
-            LOG.error("[%s] set LASTFM_API_KEY environment variable", self.name)
-            return [], None
+            raise LastfmError("set the LASTFM_API_KEY environment variable", fatal=True)
 
         tag_idx = int(cursor.get("tag_idx", 0))
         tag_page = int(cursor.get("tag_page", 1))
         if tag_idx >= len(TAGS):
             return [], None
-        tag = TAGS[tag_idx]
 
-        data = self._api("tag.gettopartists", tag=tag, limit=PAGE_SIZE, page=tag_page)
-        if data is None:
-            return [], self._advance(tag_idx, tag_page)
+        skipped: List[str] = list(cursor.get("skipped", []))
+        refused: List[str] = []
+        while True:
+            tag = TAGS[tag_idx]
+            try:
+                data = self._api("tag.gettopartists", tag=tag, limit=PAGE_SIZE, page=tag_page)
+                break
+            except LastfmError as exc:
+                if not exc.permanent:
+                    raise
+                LOG.warning("[%s] tag %r refused at page %d: %s",
+                            self.name, tag, tag_page, exc)
+                refused.append(f"{tag} (page {tag_page})")
+                if len(refused) == MAX_REFUSED_TAGS:
+                    raise LastfmError(f"{MAX_REFUSED_TAGS} tags in a row refused, "
+                                      f"{', '.join(refused)}: {exc}", permanent=True) from exc
+                if tag_idx + 1 >= len(TAGS):
+                    return [], self._next_tag(tag_idx, skipped + refused)
+                tag_idx, tag_page = tag_idx + 1, 1
+        skipped += refused
 
-        top = data.get("topartists") or {}
-        artists: List[Dict[str, Any]] = top.get("artist") or []
+        top = data.get("topartists")
+        if not isinstance(top, dict) or "artist" not in top:
+            raise LastfmError(f"tag.gettopartists: no artist list for tag {tag!r}")
+        artists: List[Dict[str, Any]] = _as_list(top["artist"])
         attrs = top.get("@attr") or {}
+        total_pages = int(attrs.get("totalPages", tag_page))
 
         if not artists:
-            next_tag = tag_idx + 1
-            return [], ({"tag_idx": next_tag, "tag_page": 1} if next_tag < len(TAGS) else None)
+            if tag_page < total_pages:
+                LOG.warning("[%s] tag %r skipped at page %d: empty page of %d",
+                            self.name, tag, tag_page, total_pages)
+                skipped.append(f"{tag} (page {tag_page})")
+            return [], self._next_tag(tag_idx, skipped)
 
         rows: List[Dict[str, Any]] = []
         for a in artists:
             name = a.get("name")
             if not name or name.lower() in self._seen_names:
                 continue
-            self._seen_names.add(name.lower())
 
-            info_data = self._api("artist.getinfo", artist=name, autocorrect=1)
-            if info_data:
-                parsed = self._parse_artist_info(info_data)
-            else:
+            try:
+                info_data = self._api("artist.getinfo", artist=name, autocorrect=1)
+            except LastfmError as exc:
+                if exc.fatal:
+                    raise
                 parsed = {
                     "mbid": a.get("mbid") or None,
                     "name": name,
@@ -211,29 +282,55 @@ class LastfmArtistsSource(_HttpMixin, Source):
                     "bio_summary": None,
                     "entity_type": "musician",
                 }
-            rows.append(parsed)
+            else:
+                if "artist" not in info_data:
+                    raise LastfmError(f"artist.getinfo: no artist field for {name!r}")
+                artist = info_data["artist"]
+                if not isinstance(artist, dict) or not artist.get("name"):
+                    LOG.warning("[%s] no artist %r, skipped", self.name, name)
+                    continue
+                parsed = self._parse_artist_info(info_data)
 
-        total_pages = int(attrs.get("totalPages", tag_page))
+            returned = parsed["name"].lower()
+            known = returned in self._seen_names
+            self._seen_names.update((name.lower(), returned))
+            if not known:
+                rows.append({**parsed, "requested_name": name})
+
         if tag_page >= total_pages or tag_page >= MAX_PAGES_PER_TAG:
-            next_tag = tag_idx + 1
-            next_cursor = {"tag_idx": next_tag, "tag_page": 1} if next_tag < len(TAGS) else None
-        else:
-            next_cursor = {"tag_idx": tag_idx, "tag_page": tag_page + 1}
+            return rows, self._next_tag(tag_idx, skipped)
+        next_cursor = {"tag_idx": tag_idx, "tag_page": tag_page + 1}
+        if skipped:
+            next_cursor["skipped"] = skipped
         return rows, next_cursor
+
+    def _next_tag(self, tag_idx: int, skipped: List[str]) -> Optional[Dict[str, Any]]:
+        """The cursor of the tag after *tag_idx*; at the end, name the skipped tags."""
+        if tag_idx + 1 >= len(TAGS):
+            if skipped:
+                LOG.warning("[%s] skipped tags: %s", self.name, ", ".join(skipped))
+            return None
+        cursor: Dict[str, Any] = {"tag_idx": tag_idx + 1, "tag_page": 1}
+        if skipped:
+            cursor["skipped"] = skipped
+        return cursor
 
     def run(self, output_dir=None, *, limit: int = 0) -> int:
         out_dir = output_dir or default_output_dir()
         dataset_path = out_dir / f"{self.dataset_name or self.name}.jsonl"
+        self._seen_names = set()
         if dataset_path.exists():
-            with dataset_path.open(encoding="utf-8", errors="replace") as fh:
+            _end_last_line(dataset_path)
+            with dataset_path.open(encoding="utf-8") as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
                         continue
                     try:
                         obj = json.loads(line)
-                        if obj.get("name"):
-                            self._seen_names.add(obj["name"].lower())
+                        self._seen_names.update(
+                            obj[key].lower() for key in ("name", "requested_name")
+                            if obj.get(key))
                     except Exception:
                         pass
         return super().run(output_dir, limit=limit)

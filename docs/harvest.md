@@ -49,6 +49,7 @@ pylastfm-harvest lastfm_artists --output data --limit 20
 | `--output DIR` | `~/.cache/metadatarr/scrapers` | Folder of the data file and the checkpoint |
 | `--delay SECS` | `0.25` | Minimum time between requests |
 | `--limit N` | `0` (no limit) | Stop after the tag page that brings the file to `N` rows |
+| `--accept-gap` | off | Go on when the data file lost rows, see [Resume](#resume) |
 | `-v` | off | Debug messages |
 
 ## What it reads
@@ -65,23 +66,27 @@ The harvester has a timeout of 20 seconds for each request. It honours the `HTTP
 
 ## Resume
 
-The checkpoint `lastfm_artists_checkpoint.json` holds the tag and the page. Run the same command to continue. A run that stops while it writes a row can leave a file that the next run cannot continue.
+The checkpoint `lastfm_artists_checkpoint.json` holds the tag and the page. Run the same command to continue. When a run stopped while it wrote a row, the next run removes the cut line and fetches that artist again.
+
+With harvestkit 0.1.4a1 or later, a run stops with an error when the data file holds less than the checkpoint records. `--accept-gap` goes on with the gap.
 
 After a complete harvest, a run fetches nothing and names the file to delete.
 
 ## Errors
 
-A failed request does not stop the run. The log gets a warning.
+A temporary failure of a request is repeated, up to 3 attempts, with 30 seconds between them for a rate limit. A run that stops with an error does not mark the harvest complete. Read the log after each run.
 
 | Failure | Result |
 | :--- | :--- |
-| Tag page: network error or HTTP error | The harvester skips the page and does not ask for it again |
-| Artist details: network error or HTTP error | The row holds only the data of the tag list: `playcount` and `bio_summary` are `null` |
-| HTTP 429 | It waits 30 seconds, then does the same as for an HTTP error |
-| Tag page: HTTP 200 with an `error` field | It skips the tag, with no warning |
-| Artist details: HTTP 200 with an `error` field | A row with `name` `null`, see [issue 8](https://github.com/LeMetadatarr/pylastfm/issues/8) |
-
-So a harvest with a wrong key completes with no rows ([issue 5](https://github.com/LeMetadatarr/pylastfm/issues/5)). A run without a key also marks the harvest complete ([issue 6](https://github.com/LeMetadatarr/pylastfm/issues/6)). In the two cases, delete the checkpoint, correct the key and run again. Read the log after each run.
+| No key | The run stops with an error before a request |
+| Refused key, or a rate limit that lasts | The run stops with an error |
+| Tag page: temporary fault, such as a network error, or an answer without the list | The run stops with an error. The next run asks for the page again |
+| Tag page: refused, such as API error 6 or HTTP 500 | The tag is skipped and named at the end |
+| Three refused tags in a row | The run stops with an error. The checkpoint does not pass them, so the next run asks for them again |
+| Tag page: empty page before the last one | The tag is named with the skipped tags |
+| Artist details: another failure | The row holds only the data of the tag list: `playcount` and `bio_summary` are `null` |
+| Artist details: the answer has no `artist` field | The run stops with an error |
+| Artist details: the answer has no artist | The artist is skipped, with a warning |
 
 ## Publish to Hugging Face
 
@@ -92,10 +97,10 @@ uv pip install --prerelease=allow ".[hf]"
 python -m harvestkit.publish --name lastfm_artists --output data --dry-run
 ```
 
-An upload needs `--license`. For a licence that has no Hugging Face ID, give its name and a link:
+An upload needs `--license`. The data label is CC BY-NC-SA 4.0. It is a label for the data, not for the code:
 
 ```bash
-python -m harvestkit.publish --name lastfm_artists --output data --license other --license-name "Last.fm API terms of service" --license-link https://www.last.fm/api/tos --source-name Last.fm --source-url https://www.last.fm
+python -m harvestkit.publish --name lastfm_artists --output data --license cc-by-nc-sa-4.0 --source-name Last.fm --source-url https://www.last.fm
 ```
 
 The command uploads a private dataset to `LeData/media-metadata-lastfm-artists`.
