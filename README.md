@@ -25,7 +25,7 @@ source .venv/bin/activate
 uv pip install --prerelease=allow .
 ```
 
-Use harvestkit 0.1.3a1 or later.
+Use harvestkit 0.4.1a1 or later.
 
 ## Quickstart
 
