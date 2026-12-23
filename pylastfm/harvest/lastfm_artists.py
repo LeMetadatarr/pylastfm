@@ -131,7 +131,10 @@ class _HideKey(logging.Filter):
     """Masks the key in the lines of urllib3 about a Last.fm request, and no other line."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
+        try:
+            message = record.getMessage()
+        except Exception:  # a foreign record with wrong arguments: logging reports it
+            return True
         if "/2.0/?method=" in message:
             record.msg, record.args = _mask(message), None
         return True
