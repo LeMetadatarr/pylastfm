@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.7a1](https://github.com/LeMetadatarr/pylastfm/tree/0.1.7a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pylastfm/compare/0.1.6a2...0.1.7a1)
+
+**Merged pull requests:**
+
+- fix: hide the Last.fm key in the log lines of urllib3 [\#14](https://github.com/LeMetadatarr/pylastfm/pull/14) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.6a2](https://github.com/LeMetadatarr/pylastfm/tree/0.1.6a2) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pylastfm/compare/0.1.6a1...0.1.6a2)
