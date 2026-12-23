@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6a1](https://github.com/LeMetadatarr/pylastfm/tree/0.1.6a1) (2026-12-23)
+
+[Full Changelog](https://github.com/LeMetadatarr/pylastfm/compare/0.1.5a1...0.1.6a1)
+
+**Merged pull requests:**
+
+- fix: require harvestkit 0.4.1a1 [\#12](https://github.com/LeMetadatarr/pylastfm/pull/12) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.1.5a1](https://github.com/LeMetadatarr/pylastfm/tree/0.1.5a1) (2026-12-23)
 
 [Full Changelog](https://github.com/LeMetadatarr/pylastfm/compare/0.1.4a2...0.1.5a1)
