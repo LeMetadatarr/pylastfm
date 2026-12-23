@@ -140,7 +140,7 @@ def test_a_refused_tag_is_skipped_and_named(monkeypatch, tmp_path, caplog, reply
 
 
 def test_a_skipped_tag_is_named_after_a_resume(monkeypatch, tmp_path, caplog):
-    answer(monkeypatch, tags=[(200, {"error": 6}), (503, {})])
+    answer(monkeypatch, tags=[(200, {"error": 6}), top("Björk", pages=2), (503, {})])
     with pytest.raises(lf.LastfmError):
         run(tmp_path)
     caplog.clear()
@@ -182,3 +182,22 @@ def test_two_names_of_one_artist_give_one_row(monkeypatch, tmp_path):
     answer(monkeypatch, tags=[top("Bjork", "Bjork Gudmundsdottir"), top()],
            info=[(200, {"artist": {"name": "Björk"}})])
     assert run(tmp_path) == 1
+
+
+@pytest.mark.parametrize("reply", [(200, {"error": 6}), (500, {}), (404, {})])
+def test_three_refused_tags_in_a_row_raise_and_are_asked_again(monkeypatch, tmp_path, reply):
+    monkeypatch.setattr(lf, "TAGS", ["rock", "pop", "jazz", "folk"])
+    monkeypatch.setattr(lf, "ATTEMPTS", 1)
+    answer(monkeypatch, tags=[reply])
+    with pytest.raises(lf.LastfmError, match="3 tags in a row.*rock.*pop.*jazz"):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+    asked = answer(monkeypatch)
+    assert run(tmp_path) == 1
+    assert asked[0]["tag"] == ["rock"]
+
+
+def test_an_empty_page_before_the_last_names_its_tag(monkeypatch, tmp_path, caplog):
+    answer(monkeypatch, tags=[top("Björk", pages=3), top(pages=3), top()])
+    assert run(tmp_path) == 1
+    assert "skipped tags: rock (page 2)" in caplog.text

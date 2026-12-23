@@ -33,7 +33,7 @@ LASTFM_API_KEY=xxx pylastfm-harvest lastfm_artists \
 
 The harvest is resumable. You can stop it with Ctrl-C and rerun the same command to continue from the last checkpoint.
 
-A tag that Last.fm keeps refusing (an API error such as 6, or HTTP 500) is skipped, and the run names the skipped tags at the end. A temporary fault stops the run at the checkpoint.
+A tag that Last.fm keeps refusing (an API error such as 6, or HTTP 500) is skipped, and so is a tag with an empty page before its last one. The run names the skipped tags at the end. Three refused tags in a row stop the run, and the next run asks for them again. A temporary fault stops the run at the checkpoint.
 
 ## Worth publishing on Hugging Face?
 

@@ -16,7 +16,9 @@ rename an artist, so each row also keeps ``requested_name``, and a resume
 reads both and asks for neither again.
 
 A failed request is repeated. A tag that stays refused (an API error such as 6,
-or HTTP 500) is skipped and named at the end. A temporary fault of a tag page,
+or HTTP 500) is skipped and named at the end, and so is a tag with an empty
+page before its last one. Three refused tags in a row stop the run, and the
+checkpoint stays on the first of them. A temporary fault of a tag page,
 or an answer without its data, stops the run, so the checkpoint keeps the page
 and the next run asks again. A refused key or a lasting rate limit stops the
 run anywhere. Another failure of ``artist.getInfo`` gives the row of the tag
@@ -47,6 +49,7 @@ LOG = logging.getLogger("metadatarr.scrapers")
 BASE = "https://ws.audioscrobbler.com/2.0/"
 PAGE_SIZE = 50  # max per Last.fm tag.getTopArtists page
 MAX_PAGES_PER_TAG = 20  # 20 x 50 = 1000 top artists per tag
+MAX_REFUSED_TAGS = 3  # so many in a row mean that the API, not a tag, fails
 ATTEMPTS = 3
 # https://www.last.fm/api/errorcodes
 BAD_KEY_ERRORS = {4, 10, 26}
@@ -221,26 +224,40 @@ class LastfmArtistsSource(_HttpMixin, Source):
         tag_page = int(cursor.get("tag_page", 1))
         if tag_idx >= len(TAGS):
             return [], None
-        tag = TAGS[tag_idx]
 
         skipped: List[str] = list(cursor.get("skipped", []))
-        try:
-            data = self._api("tag.gettopartists", tag=tag, limit=PAGE_SIZE, page=tag_page)
-        except LastfmError as exc:
-            if not exc.permanent:
-                raise
-            LOG.warning("[%s] tag %r skipped at page %d: %s",
-                        self.name, tag, tag_page, exc)
-            skipped.append(f"{tag} (page {tag_page})")
-            return [], self._next_tag(tag_idx, skipped)
+        refused: List[str] = []
+        while True:
+            tag = TAGS[tag_idx]
+            try:
+                data = self._api("tag.gettopartists", tag=tag, limit=PAGE_SIZE, page=tag_page)
+                break
+            except LastfmError as exc:
+                if not exc.permanent:
+                    raise
+                LOG.warning("[%s] tag %r refused at page %d: %s",
+                            self.name, tag, tag_page, exc)
+                refused.append(f"{tag} (page {tag_page})")
+                if len(refused) == MAX_REFUSED_TAGS:
+                    raise LastfmError(f"{MAX_REFUSED_TAGS} tags in a row refused, "
+                                      f"{', '.join(refused)}: {exc}", permanent=True) from exc
+                if tag_idx + 1 >= len(TAGS):
+                    return [], self._next_tag(tag_idx, skipped + refused)
+                tag_idx, tag_page = tag_idx + 1, 1
+        skipped += refused
 
         top = data.get("topartists")
         if not isinstance(top, dict) or "artist" not in top:
             raise LastfmError(f"tag.gettopartists: no artist list for tag {tag!r}")
         artists: List[Dict[str, Any]] = _as_list(top["artist"])
         attrs = top.get("@attr") or {}
+        total_pages = int(attrs.get("totalPages", tag_page))
 
         if not artists:
+            if tag_page < total_pages:
+                LOG.warning("[%s] tag %r skipped at page %d: empty page of %d",
+                            self.name, tag, tag_page, total_pages)
+                skipped.append(f"{tag} (page {tag_page})")
             return [], self._next_tag(tag_idx, skipped)
 
         rows: List[Dict[str, Any]] = []
@@ -280,7 +297,6 @@ class LastfmArtistsSource(_HttpMixin, Source):
             if not known:
                 rows.append({**parsed, "requested_name": name})
 
-        total_pages = int(attrs.get("totalPages", tag_page))
         if tag_page >= total_pages or tag_page >= MAX_PAGES_PER_TAG:
             return rows, self._next_tag(tag_idx, skipped)
         next_cursor = {"tag_idx": tag_idx, "tag_page": tag_page + 1}
