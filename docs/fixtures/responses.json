@@ -1,0 +1,68 @@
+[
+ {
+  "url": "https://ws.audioscrobbler.com/2.0/",
+  "query": {
+   "method": "tag.gettopartists",
+   "api_key": "your-key",
+   "format": "json",
+   "tag": "rock",
+   "limit": 50,
+   "page": 1
+  },
+  "status": 200,
+  "body": {
+   "topartists": {
+    "artist": [
+     {
+      "name": "Example Band",
+      "mbid": "",
+      "url": "https://www.last.fm/music/Example+Band",
+      "listeners": "120"
+     }
+    ],
+    "@attr": {
+     "totalPages": "20"
+    }
+   }
+  }
+ },
+ {
+  "url": "https://ws.audioscrobbler.com/2.0/",
+  "query": {
+   "method": "artist.getinfo",
+   "api_key": "your-key",
+   "format": "json",
+   "artist": "Example Band",
+   "autocorrect": 1
+  },
+  "status": 200,
+  "body": {
+   "artist": {
+    "name": "Example Band",
+    "mbid": "00000000-0000-0000-0000-000000000001",
+    "url": "https://www.last.fm/music/Example+Band",
+    "stats": {
+     "listeners": "120",
+     "playcount": "450"
+    },
+    "tags": {
+     "tag": [
+      {
+       "name": "rock"
+      }
+     ]
+    },
+    "similar": {
+     "artist": [
+      {
+       "name": "Other Band"
+      }
+     ]
+    },
+    "bio": {
+     "summary": "A made-up band."
+    }
+   }
+  }
+ }
+]
