@@ -100,3 +100,85 @@ def test_a_cut_last_line_resumes_and_is_fetched_again(monkeypatch, tmp_path, cut
     answer(monkeypatch)
     assert run(tmp_path) == 2
     assert [r["name"] for r in rows(tmp_path)] == ["Abba", "Björk"]
+
+
+def top(*names, pages=1):
+    return (200, {"topartists": {"artist": [{"name": n} for n in names],
+                                 "@attr": {"totalPages": pages}}})
+
+
+@pytest.mark.parametrize("artist", [{}, {"name": None}, {"name": ""}])
+def test_no_such_artist_is_a_logged_skip(monkeypatch, tmp_path, caplog, artist):
+    answer(monkeypatch, info=[(200, {"artist": artist})])
+    assert run(tmp_path) == 0
+    assert "no artist 'Björk'" in caplog.text
+
+
+def test_an_answer_without_the_artist_raises(monkeypatch, tmp_path):
+    answer(monkeypatch, info=[(200, {})])
+    with pytest.raises(lf.LastfmError, match="no artist field"):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_one_object_is_a_list_of_one(monkeypatch, tmp_path):
+    one = (200, {"topartists": {"artist": {"name": "Björk"}, "@attr": {"totalPages": 1}}})
+    info = (200, {"artist": {"name": "Björk", "tags": {"tag": {"name": "pop"}},
+                             "similar": {"artist": {"name": "Sugarcubes"}}}})
+    answer(monkeypatch, tags=[one], info=[info])
+    assert run(tmp_path) == 1
+    assert (rows(tmp_path)[0]["tags"], rows(tmp_path)[0]["similar_artists"]) == (
+        ["pop"], ["Sugarcubes"])
+
+
+@pytest.mark.parametrize("reply", [(200, {"error": 6}), (500, {}), (500, {"error": 6})])
+def test_a_refused_tag_is_skipped_and_named(monkeypatch, tmp_path, caplog, reply):
+    monkeypatch.setattr(lf, "ATTEMPTS", 2)
+    answer(monkeypatch, tags=[reply] * (1 if reply[1].get("error") else 2) + [OK])
+    assert run(tmp_path) == 1
+    assert "skipped tags: rock (page 1)" in caplog.text
+
+
+def test_a_skipped_tag_is_named_after_a_resume(monkeypatch, tmp_path, caplog):
+    answer(monkeypatch, tags=[(200, {"error": 6}), (503, {})])
+    with pytest.raises(lf.LastfmError):
+        run(tmp_path)
+    caplog.clear()
+    answer(monkeypatch)
+    assert run(tmp_path) == 1
+    assert "skipped tags: rock (page 1)" in caplog.text
+
+
+@pytest.mark.parametrize("reply", [(502, {}), (503, {}), (200, {"error": 8}),
+                                   (500, {"error": 16})])
+def test_a_temporary_fault_of_a_tag_stops_the_run(monkeypatch, tmp_path, reply):
+    answer(monkeypatch, tags=[reply])
+    with pytest.raises(lf.LastfmError):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("body", [{}, {"topartists": {}}, {"topartists": None}])
+def test_a_tag_answer_without_the_list_raises(monkeypatch, tmp_path, body):
+    answer(monkeypatch, tags=[(200, body)])
+    with pytest.raises(lf.LastfmError, match="no artist list"):
+        run(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("second", ["Bjork", "Björk"])
+def test_a_renamed_artist_is_written_once_after_a_stop(monkeypatch, tmp_path, second):
+    renamed = (200, {"artist": {"name": "Björk"}})
+    answer(monkeypatch, tags=[top("Bjork"), (503, {})], info=[renamed])
+    with pytest.raises(lf.LastfmError):
+        run(tmp_path)
+    asked = answer(monkeypatch, tags=[top(second)], info=[renamed])
+    assert run(tmp_path) == 1
+    assert [(r["name"], r["requested_name"]) for r in rows(tmp_path)] == [("Björk", "Bjork")]
+    assert not [q for q in asked if q["method"] == ["artist.getinfo"]]
+
+
+def test_two_names_of_one_artist_give_one_row(monkeypatch, tmp_path):
+    answer(monkeypatch, tags=[top("Bjork", "Bjork Gudmundsdottir"), top()],
+           info=[(200, {"artist": {"name": "Björk"}})])
+    assert run(tmp_path) == 1

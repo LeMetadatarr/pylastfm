@@ -11,7 +11,8 @@ One row per artist. Each row is a JSON object with these fields:
 | Field | Type | Description |
 | --- | --- | --- |
 | `mbid` | string or null | MusicBrainz identifier when available. |
-| `name` | string | Artist name. |
+| `name` | string | Artist name, as Last.fm returns it. |
+| `requested_name` | string | Name in the tag list, before autocorrect. |
 | `url` | string | Last.fm artist page URL. |
 | `listeners` | integer or null | Number of Last.fm listeners. |
 | `playcount` | integer or null | Number of Last.fm plays. |
@@ -31,6 +32,8 @@ LASTFM_API_KEY=xxx pylastfm-harvest lastfm_artists \
 ```
 
 The harvest is resumable. You can stop it with Ctrl-C and rerun the same command to continue from the last checkpoint.
+
+A tag that Last.fm keeps refusing (an API error such as 6, or HTTP 500) is skipped, and the run names the skipped tags at the end. A temporary fault stops the run at the checkpoint.
 
 ## Worth publishing on Hugging Face?
 
